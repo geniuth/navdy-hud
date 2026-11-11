@@ -73,9 +73,6 @@ public class HudView extends View {
   /** 제한속도를 이만큼 넘으면 속도 숫자가 주의색이 된다. GPS 오차와 계기 오차를 뺀 값. */
   private static final int OVER_MARGIN = 2;
 
-  /** 이보다 확신이 낮은 차선은 그리지 않는다. 흐리게 그려 봐야 콤바이너에서는 사라진다. */
-  private static final double CONF_MIN = 0.25;
-
   /**
    * 도로 경계선.
    *
@@ -98,6 +95,21 @@ public class HudView extends View {
   private final Paint destHalo = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final Projection proj = new Projection();
   private final Path scratch = new Path();
+
+  /**
+   * 받은 값을 다듬은 장면. 차량 추적, 차선 평활은 여기서 한다.
+   * 화면은 패킷이 아니라 이 장면을 그린다.
+   */
+  private final Scene scene = new Scene();
+  /** 장면에 이미 반영한 패킷. 같은 패킷을 두 번 넣지 않는다. */
+  private JSONObject ingested;
+  private volatile long lastDrawMs = 0;
+
+  /**
+   * 그리기 주기(ms). 데이터는 10Hz 로 오지만 그 사이를 이어 그려야 차가
+   * 미끄러지듯 움직인다. 20fps 면 충분히 부드럽고, 이 기기의 CPU 로도 남는다.
+   */
+  private static final long FRAME_MS = 50;
 
   /**
    * 이보다 오래된 데이터는 주행 상황을 반영하지 않는다고 본다.
@@ -169,10 +181,15 @@ public class HudView extends View {
   }
 
   public void update(JSONObject p) {
+    long now = android.os.SystemClock.elapsedRealtime();
     packet = p;
     packets++;
-    lastPacketMs = android.os.SystemClock.elapsedRealtime();
-    postInvalidate();
+    lastPacketMs = now;
+    // 평소에는 onDraw 가 스스로 다음 프레임을 예약한다. 그 고리가 멈춰 있을
+    // 때(끊겼다 다시 붙음, 화면이 가려졌다 돌아옴)만 여기서 깨운다.
+    if (now - lastDrawMs > 2 * FRAME_MS) {
+      postInvalidate();
+    }
   }
 
   private boolean stale() {
@@ -215,15 +232,24 @@ public class HudView extends View {
     canvas.drawColor(Color.BLACK);
 
     JSONObject p = packet;
-    if (p != null) {
+    long now = android.os.SystemClock.elapsedRealtime();
+    lastDrawMs = now;
+    if (stale()) {
+      scene.clear();
+      ingested = null;
+    } else if (p != ingested) {
+      ingested = p;
       // 검출 차량의 속도를 상대속도에서 복원하는 데 쓴다.
       egoSpeed = p.optInt("speed", 0);
+      ingest(p, now);
     }
+    scene.step(now);
     advanceTravel();
     if (p == null) {
       labelPaint.setColor(COL_ROAD);
       canvas.drawText("링크: " + linkState, 16f, proj.safeTop() + SZ_LABEL, labelPaint);
       drawHint(canvas);
+      postInvalidateDelayed(500);
       return;
     }
 
@@ -233,9 +259,9 @@ public class HudView extends View {
       if (SHOW_EDGES) {
         drawEdges(canvas, p.optJSONArray("edges"));
       }
-      drawLanes(canvas, p.optJSONArray("lanes"), p);
-      drawPath(canvas, p.optJSONArray("path"), p.optBoolean("enabled", false));
-      drawVehicles(canvas, p);
+      drawLanes(canvas, p);
+      drawPath(canvas, p.optBoolean("enabled", false));
+      drawVehicles(canvas);
       drawSign(canvas, p, w);
       drawTraffic(canvas, p);
     }
@@ -243,11 +269,71 @@ public class HudView extends View {
     drawDest(canvas, p);
     drawHint(canvas);
 
-    if (stale()) {
-      // 다음 패킷이 없으면 onDraw 가 다시 안 불리므로, 끊긴 뒤에도 표시를
-      // 지우려면 스스로 한 번 더 그려야 한다.
-      postInvalidateDelayed(500);
+    // 다음 프레임을 스스로 예약한다. 끊겼을 때는 경과 시간만 갱신하면 되므로
+    // 천천히 돈다.
+    postInvalidateDelayed(stale() ? 500 : FRAME_MS);
+  }
+
+  // ---- 0. 패킷 -> 장면 ----
+
+  private final float[] tmpX = new float[Scene.MAX_PTS];
+  private final float[] tmpY = new float[Scene.MAX_PTS];
+  private final float[] detD = new float[12];
+  private final float[] detY = new float[12];
+  private final float[] detV = new float[12];
+  private final float[] detA = new float[12];
+
+  /** [[x, y], ...] 를 tmpX/tmpY 에 풀고 점 개수를 돌려준다. */
+  private int unpack(JSONArray pts) {
+    int n = 0;
+    for (int i = 0; pts != null && i < pts.length() && n < Scene.MAX_PTS; i++) {
+      JSONArray pt = pts.optJSONArray(i);
+      if (pt == null || pt.length() < 2) {
+        continue;
+      }
+      tmpX[n] = (float) pt.optDouble(0, 0);
+      tmpY[n] = (float) pt.optDouble(1, 0);
+      n++;
     }
+    return n;
+  }
+
+  private int addDetection(JSONObject v, int n, boolean primary) {
+    if (v == null || n >= detD.length) {
+      return n;
+    }
+    float d = (float) v.optDouble("d", 0);
+    if (!primary && d > OTHER_MAX_M) {
+      return n;
+    }
+    detD[n] = d;
+    // 차선을 먼저 넣어 뒀으므로 이번 프레임의 차선으로 당긴다.
+    detY[n] = scene.snapY(d, (float) v.optDouble("y", 0));
+    detV[n] = (float) v.optDouble("v", 0);
+    detA[n] = (float) v.optDouble("a", 0);
+    return n + 1;
+  }
+
+  private void ingest(JSONObject p, long now) {
+    JSONArray lanes = p.optJSONArray("lanes");
+    for (int i = 0; i < scene.lanes.length; i++) {
+      JSONObject lane = lanes == null ? null : lanes.optJSONObject(i);
+      int n = lane == null ? 0 : unpack(lane.optJSONArray("p"));
+      scene.lanes[i].ingest(tmpX, tmpY, n, lane == null ? 0f : (float) lane.optDouble("c", 0.0), now);
+    }
+    int pn = unpack(p.optJSONArray("path"));
+    scene.path.ingest(tmpX, tmpY, pn, pn >= 2 ? 1f : 0f, now);
+
+    // 우선순위 순으로 넣는다. 겹치는 검출은 앞선 것이 남는다.
+    JSONObject lead = p.optJSONObject("lead");
+    int n = addDetection(lead, 0, true);
+    int primaryIdx = n > 0 ? 0 : -1;
+    n = addDetection(p.optJSONObject("lead2"), n, false);
+    JSONArray others = p.optJSONArray("others");
+    for (int i = 0; others != null && i < others.length(); i++) {
+      n = addDetection(others.optJSONObject(i), n, false);
+    }
+    scene.ingestCars(detD, detY, detV, detA, n, primaryIdx, now);
   }
 
   // ---- 1. 차선 / 도로경계 / 경로 ----
@@ -298,24 +384,19 @@ public class HudView extends View {
     travelMs = now;
   }
 
-  private void drawLanes(Canvas canvas, JSONArray lanes, JSONObject p) {
-    if (lanes == null) {
-      return;
-    }
+  private void drawLanes(Canvas canvas, JSONObject p) {
     // 자차선 종류는 카메라가 읽은 실제 노면 표시다(색*10 + 0점선/1실선/2미상).
     // 모델 차선(laneLines)에는 없는 정보라 여기서만 얻을 수 있다.
     int typeL = p.optInt("laneL", -1);
     int typeR = p.optInt("laneR", -1);
 
     stroke.setAlpha(255);
-    for (int i = 0; i < lanes.length(); i++) {
-      JSONObject lane = lanes.optJSONObject(i);
-      if (lane == null) {
-        continue;
-      }
+    for (int i = 0; i < scene.lanes.length; i++) {
+      Scene.Line lane = scene.lanes[i];
       // 확신이 낮은 차선은 흐리게가 아니라 아예 그리지 않는다. 반투명하게
       // 그리면 콤바이너에서는 어차피 안 보이고, 보일 때는 있는 차선처럼 보인다.
-      if (lane.optDouble("c", 0.0) < CONF_MIN) {
+      // 켜고 끄는 판단은 Scene.Line 이 한다(기준을 넘나들어도 깜빡이지 않게).
+      if (!lane.on) {
         continue;
       }
       boolean inner = (i == 1 || i == 2);
@@ -327,8 +408,7 @@ public class HudView extends View {
       // 종류를 아는 자차선만 점선/실선을 구분한다. 바깥 차선은 정보가 없으므로
       // 실선으로 그려 없는 노면 표시를 지어내지 않는다.
       boolean dash = type >= 0 && type % 10 == 0;
-      drawLaneLine(canvas, lane.optJSONArray("p"), dash,
-          inner ? MARK_INNER_M : MARK_OUTER_M);
+      drawLaneLine(canvas, lane, dash, inner ? MARK_INNER_M : MARK_OUTER_M);
     }
   }
 
@@ -366,18 +446,11 @@ public class HudView extends View {
    *              위상을 밀어 실제처럼 다가오게 한다.
    * @param markM 실제 노면 표시 폭(m).
    */
-  private void drawLaneLine(Canvas canvas, JSONArray pts, boolean dash, float markM) {
-    if (pts == null || pts.length() < 2) {
-      return;
-    }
+  private void drawLaneLine(Canvas canvas, Scene.Line line, boolean dash, float markM) {
     final float period = DASH_ON_M + DASH_OFF_M;
     float px = Float.NaN, py = 0f;
-    for (int i = 0; i < pts.length(); i++) {
-      JSONArray pt = pts.optJSONArray(i);
-      if (pt == null || pt.length() < 2) {
-        continue;
-      }
-      float x = (float) pt.optDouble(0, 0), y = (float) pt.optDouble(1, 0);
+    for (int i = 0; i < line.n; i++) {
+      float x = line.x[i], y = line.y[i];
       if (Float.isNaN(px)) {
         px = x;
         py = y;
@@ -445,23 +518,22 @@ public class HudView extends View {
   private static final float PATH_WIDTH_M = 0.7f;
   private static final float PATH_MAX_X = 35f;   // 너무 멀리 가면 실처럼 가늘어진다
 
-  private void drawPath(Canvas canvas, JSONArray path, boolean engaged) {
-    if (path == null || path.length() < 2) {
+  private final float[] pathU = new float[Scene.MAX_PTS];
+  private final float[] pathV = new float[Scene.MAX_PTS];
+  private final float[] pathHw = new float[Scene.MAX_PTS];
+
+  private void drawPath(Canvas canvas, boolean engaged) {
+    Scene.Line path = scene.path;
+    if (!path.on || path.n < 2) {
       return;
     }
     // 자차 아이콘을 없앴으므로 띠는 안전영역 바닥까지 내려온다.
     float bottom = proj.safeBottom();
     // 좌측 가장자리는 가까운 쪽부터, 우측은 먼 쪽부터 넣어 닫힌 다각형을 만든다.
-    float[] us = new float[path.length()];
-    float[] vs = new float[path.length()];
-    float[] hw = new float[path.length()];
+    float[] us = pathU, vs = pathV, hw = pathHw;
     int n = 0;
-    for (int i = 0; i < path.length(); i++) {
-      JSONArray pt = path.optJSONArray(i);
-      if (pt == null || pt.length() < 2) {
-        continue;
-      }
-      float x = (float) pt.optDouble(0, 0), y = (float) pt.optDouble(1, 0);
+    for (int i = 0; i < path.n; i++) {
+      float x = path.x[i], y = path.y[i];
       if (!proj.visible(x) || x > PATH_MAX_X) {
         continue;
       }
@@ -599,16 +671,33 @@ public class HudView extends View {
   /** 차 방향 한계(rad). 차선 끝 기울기가 튀어도 차가 옆으로 눕지 않게 막는다. */
   private static final float MAX_HEADING = 0.6f;
 
-  private void drawVehicles(Canvas canvas, JSONObject p) {
-    // 먼 것부터 그려 가까운 차가 위에 오게 한다. 송신 쪽이 가까운 순으로 보낸다.
-    JSONArray others = p.optJSONArray("others");
-    if (others != null) {
-      for (int i = others.length() - 1; i >= 0; i--) {
-        drawVehicle(canvas, others.optJSONObject(i), false, p);
+  /** 옆 차의 최대 화면 폭(px). 바로 옆에 붙은 차가 화면을 덮지 않게 한다. */
+  private static final float OTHER_MAX_PX = 110f;
+  /**
+   * 이보다 가까운 옆 차는 그리지 않는다.
+   *
+   * 나란히 선 차는 전방 투영에서 화면 1/3 을 덮는 덩어리가 된다. 그 거리의
+   * 차는 눈으로 이미 보이고, 위험은 사각지대 차선 색이 알린다.
+   */
+  private static final float OTHER_MIN_M = 6f;
+  /** 이 속도(km/h) 아래에서는 차 방향을 돌리지 않는다. 그 위로 FULL 까지 서서히 푼다. */
+  private static final float HEADING_MIN_KMH = 10f;
+  private static final float HEADING_FULL_KMH = 40f;
+
+  private void drawVehicles(Canvas canvas) {
+    // Scene.step 이 먼 차부터 정렬해 뒀다. 주된 앞차는 맨 위에 오도록 마지막에 그린다.
+    Scene.Car lead = null;
+    for (int i = 0; i < scene.cars.size(); i++) {
+      Scene.Car c = scene.cars.get(i);
+      if (c.primary) {
+        lead = c;
+      } else {
+        drawVehicle(canvas, c);
       }
     }
-    drawVehicle(canvas, p.optJSONObject("lead2"), false, p);
-    drawVehicle(canvas, p.optJSONObject("lead"), true, p);
+    if (lead != null) {
+      drawVehicle(canvas, lead);
+    }
   }
 
   /**
@@ -621,26 +710,26 @@ public class HudView extends View {
    *
    * 자차선 양쪽 차선이 먼저다. 경로는 차선 변경 중에 도로와 다른 쪽을 가리키므로
    * 차선이 없을 때만 쓴다. 차선과 차가 같은 좌표계라 화면 좌우 반전과 무관하다.
+   *
+   * 저속에서는 돌리지 않는다. 정체 구간에서는 차선 모양이 프레임마다 흔들려
+   * 차가 도리도리를 하고, 그 속도에서는 커브를 따라 꺾일 일도 없다.
    */
-  private float roadHeading(JSONObject p, float x) {
+  private float roadHeading(float x) {
+    float gain = (egoSpeed - HEADING_MIN_KMH) / (HEADING_FULL_KMH - HEADING_MIN_KMH);
+    if (gain <= 0f) {
+      return 0f;
+    }
     float sum = 0f;
     int n = 0;
-    JSONArray lanes = p.optJSONArray("lanes");
-    if (lanes != null) {
-      for (int i = 1; i <= 2 && i < lanes.length(); i++) {
-        JSONObject lane = lanes.optJSONObject(i);
-        if (lane == null || lane.optDouble("c", 0.0) < CONF_MIN) {
-          continue;
-        }
-        float s = slopeAt(lane.optJSONArray("p"), x);
-        if (!Float.isNaN(s)) {
-          sum += s;
-          n++;
-        }
+    for (int i = 1; i <= 2; i++) {
+      float s = scene.lanes[i].on ? scene.lanes[i].slopeAt(x) : Float.NaN;
+      if (!Float.isNaN(s)) {
+        sum += s;
+        n++;
       }
     }
-    if (n == 0) {
-      float s = slopeAt(p.optJSONArray("path"), x);
+    if (n == 0 && scene.path.on) {
+      float s = scene.path.slopeAt(x);
       if (!Float.isNaN(s)) {
         sum += s;
         n++;
@@ -649,32 +738,8 @@ public class HudView extends View {
     if (n == 0) {
       return 0f;
     }
-    float h = (float) Math.atan(sum / n);
+    float h = (float) Math.atan(sum / n) * Math.min(1f, gain);
     return Math.max(-MAX_HEADING, Math.min(MAX_HEADING, h));
-  }
-
-  /** 폴리라인의 x 지점 기울기 dy/dx. x 가 선 끝을 넘으면 마지막 구간 기울기. */
-  private static float slopeAt(JSONArray pts, float x) {
-    if (pts == null || pts.length() < 2) {
-      return Float.NaN;
-    }
-    float px = Float.NaN, py = 0f, slope = Float.NaN;
-    for (int i = 0; i < pts.length(); i++) {
-      JSONArray pt = pts.optJSONArray(i);
-      if (pt == null || pt.length() < 2) {
-        continue;
-      }
-      float qx = (float) pt.optDouble(0, 0), qy = (float) pt.optDouble(1, 0);
-      if (!Float.isNaN(px) && qx - px > 0.1f) {
-        slope = (qy - py) / (qx - px);
-        if (x <= qx) {
-          return slope;
-        }
-      }
-      px = qx;
-      py = qy;
-    }
-    return slope;
   }
 
   /**
@@ -699,34 +764,34 @@ public class HudView extends View {
    *
    * @param primary 주된 앞차. 거리와 무관하게 그리고 최소 크기가 크다.
    */
-  private void drawVehicle(Canvas canvas, JSONObject v, boolean primary, JSONObject p) {
-    if (v == null) {
-      return;
+  private void drawVehicle(Canvas canvas, Scene.Car c) {
+    boolean primary = c.primary;
+    float d = c.d;
+    float lat = c.y;
+    if (!c.confirmed() || !proj.visible(d)) {
+      return;   // 아직 확인 안 된 검출이거나, 전방 투영으로 그릴 수 없는 거리
     }
-    float d = (float) v.optDouble("d", 0);
-    float lat = (float) v.optDouble("y", 0);
-    if (!proj.visible(d)) {
-      return;   // 옆으로 나란히 선 차는 전방 투영으로 그릴 수 없다. 차선 색이 알린다.
-    }
-    if (!primary && d > OTHER_MAX_M) {
+    if (!primary && d < OTHER_MIN_M) {
       return;
     }
 
     // 실제 차폭을 그 거리에서의 픽셀로 환산하고, 너무 작거나 크면 뒤범퍼 바닥
     // 중앙을 기준으로 통째로 키우거나 줄인다. 모양과 원근은 그대로 둔다.
     float wpx = proj.scale(d, CAR_HW * 2f);
-    float target = Math.max(primary ? LEAD_MIN_PX : OTHER_MIN_PX, Math.min(200f, wpx));
+    float target = Math.max(primary ? LEAD_MIN_PX : OTHER_MIN_PX,
+        Math.min(primary ? 200f : OTHER_MAX_PX, wpx));
     carD = d;
     carLat = lat;
     carAx = proj.screenX(d, lat);
     carAy = proj.screenY(d);
     carK = target / wpx;
-    // 차 한가운데 지점의 도로 방향으로 돌린다.
-    float heading = roadHeading(p, d + CAR_L * 0.5f);
-    carCos = (float) Math.cos(heading);
-    carSin = (float) Math.sin(heading);
+    // 차 한가운데 지점의 도로 방향으로 돌린다. 방향은 위치보다 천천히 따라간다.
+    c.heading += (roadHeading(d + CAR_L * 0.5f) - c.heading) * scene.slowK;
+    carCos = (float) Math.cos(c.heading);
+    carSin = (float) Math.sin(c.heading);
 
-    boolean braking = v.optDouble("a", 0) < -0.5;
+    // 켜고 끄는 판단은 Scene 이 한다(기준 근처에서 깜빡이지 않게).
+    boolean braking = c.braking;
     int color = braking ? COL_DANGER : COL_OBJECT;
 
     // 옆면은 우리 쪽을 향한 것만 보인다. 정면에 있으면 양쪽 다 안 보인다.
@@ -816,11 +881,9 @@ public class HudView extends View {
     canvas.drawPath(scratch, fill);
 
     // 속도는 커서 아래. 숫자만 적는다. 단위가 붙으면 화면에 km/h 가 여럿 된다.
-    int kmh = vehicleSpeed(v);
-    if (kmh >= 0) {
-      String s = String.valueOf(kmh);
-      drawLabel(canvas, s, carAx - labelPaint.measureText(s) * 0.5f, cTop + ch + SZ_LABEL, color);
-    }
+    // 상대속도(km/h)에 자차 속도를 더한다. 송신 쪽이 이미 km/h 로 바꿔 보낸다.
+    String s = String.valueOf(Math.round(Math.max(0f, egoSpeed + c.v)));
+    drawLabel(canvas, s, carAx - labelPaint.measureText(s) * 0.5f, cTop + ch + SZ_LABEL, color);
 
     // 거리는 차 위.
     String label = distText(Math.round(d));
@@ -1018,20 +1081,6 @@ public class HudView extends View {
     labelPaint.setColor(color);
     canvas.drawText(s, x, y, labelPaint);
     labelPaint.setColor(COL_ROAD);
-  }
-
-  /**
-   * 그 차의 실제 속도(km/h). 값이 없으면 -1.
-   *
-   * v 는 상대속도이고 송신 쪽에서 이미 km/h 로 바꿔 보낸다
-   * (remote_hud._lead 가 vRel * 3.6 을 넣는다). 여기서 3.6 을 또 곱하는
-   * 바람에 자차 61km/h 인데 앞차가 126 으로 찍혔다.
-   */
-  private int vehicleSpeed(JSONObject v) {
-    if (!v.has("v")) {
-      return -1;
-    }
-    return (int) Math.round(Math.max(0, egoSpeed + v.optDouble("v", 0)));
   }
 
   // ---- 4. 제한속도 표지 / 방지턱 ----
@@ -1290,13 +1339,19 @@ public class HudView extends View {
 
     // 커브 감속만 남긴다. 경로 안내 화살표(좌회전 120m 같은)는 뺐다 -
     // 내비 화면이 이미 하는 일이고, HUD 에서는 읽을 것만 늘렸다.
-    if (vturn <= 0) {
+    //
+    // 실제로 속도를 누를 때만 적는다. 지금 속도나 설정 속도보다 높은 값은
+    // 감속과 무관한데 계속 바뀌어서(5km/h 로 기는데 VT 165, 168, 170 ...)
+    // 화면만 어지럽혔다.
+    int speed = p.optInt("speed", 0);
+    int set = p.optBoolean("enabled", false) ? p.optInt("set", 0) : 0;
+    if (vturn <= 0 || vturn >= Math.max(speed, set)) {
       return;
     }
     StringBuilder sb = new StringBuilder("VT ").append(vturn);
     // 목표속도는 커브가 있을 때만 적는다. 평소 주행에서는 제한속도와 같은
     // 값이 계속 떠 있어 읽을 것만 늘린다.
-    if (desired > 0) {
+    if (desired > 0 && desired < Math.max(speed, set)) {
       sb.append("  ▼ ").append(desired);
     }
     canvas.drawText(sb.toString(), EDGE_X, y, navPaint);
