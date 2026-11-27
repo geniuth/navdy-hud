@@ -149,6 +149,12 @@ final class Scene {
   static final float BRAKE_ON = -0.8f;
   static final float BRAKE_OFF = -0.3f;
   static final long BRAKE_HOLD_MS = 600;
+  /**
+   * 물체 종류(콤마가 보내는 k). 0 모름, 2 트럭, 3 승용차, 4 오토바이, 5 자전거.
+   * 순정 ACC 가 앞차 하나만 분류하므로 앞차가 바뀌거나 정보가 잠깐 비어도
+   * 이만큼은 마지막 종류를 유지한다(모양이 깜빡이지 않게).
+   */
+  static final long KIND_HOLD_MS = 3000;
 
   static final class Car {
     /** 화면에 그릴 위치(m). 목표(td, ty)를 부드럽게 따라간다. */
@@ -161,6 +167,9 @@ final class Scene {
     long lastSeenMs;
     boolean primary;
     boolean braking;
+    /** 물체 종류. KIND_HOLD_MS 동안 새 값이 없으면 0 으로 돌아간다. */
+    int kind;
+    private long kindMs;
     private long brakeMs;
     private boolean matched;
 
@@ -184,6 +193,11 @@ final class Scene {
    * @param primaryIdx 주된 앞차의 인덱스. 없으면 -1.
    */
   void ingestCars(float[] dd, float[] yy, float[] vv, float[] aa, int n, int primaryIdx, long now) {
+    ingestCars(dd, yy, vv, aa, null, n, primaryIdx, now);
+  }
+
+  /** @param kk 검출별 물체 종류. null 이면 모두 모름. */
+  void ingestCars(float[] dd, float[] yy, float[] vv, float[] aa, int[] kk, int n, int primaryIdx, long now) {
     n = Math.min(n, dropped.length);
     float dt = lastIngestMs == 0 ? 0f : Math.min(0.3f, (now - lastIngestMs) / 1000f);
     lastIngestMs = now;
@@ -242,6 +256,13 @@ final class Scene {
       best.matched = true;
       best.primary = primary;
       best.lastSeenMs = now;
+      int k = kk == null ? 0 : kk[i];
+      if (k > 0) {
+        best.kind = k;
+        best.kindMs = now;
+      } else if (best.kind != 0 && now - best.kindMs > KIND_HOLD_MS) {
+        best.kind = 0;
+      }
       if (best.a < BRAKE_ON) {
         best.braking = true;
         best.brakeMs = now;

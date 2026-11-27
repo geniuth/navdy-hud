@@ -42,6 +42,21 @@ public final class SceneTest {
     s.ingestCars(d, y, v, a, 0, -1, 1900);
     check(s.cars.isEmpty(), "0.7초 놓친 차는 지운다");
 
+    // 물체 종류: 앞차에 붙고, 잠깐 비어도 유지하다가 오래 비면 모름으로 돌아간다.
+    s = new Scene();
+    int[] k = new int[8];
+    d[0] = 25; y[0] = 0; k[0] = 4;
+    s.ingestCars(d, y, v, a, k, 1, 0, 1000);
+    check(s.cars.get(0).kind == 4, "앞차에 오토바이 종류가 붙는다");
+    k[0] = 0;
+    s.ingestCars(d, y, v, a, k, 1, 0, 2000);
+    check(s.cars.get(0).kind == 4, "종류 정보가 1초 비어도 유지한다");
+    s.ingestCars(d, y, v, a, k, 1, 0, 4500);
+    check(s.cars.get(0).kind == 0, "3초 넘게 비면 모름으로 돌아간다");
+    k[0] = 2;
+    s.ingestCars(d, y, v, a, k, 1, 0, 4600);
+    check(s.cars.get(0).kind == 2, "새 종류가 오면 바로 바뀐다");
+
     // 한 차에서 잡힌 여러 점은 하나로 합친다.
     s = new Scene();
     d[0] = 20; y[0] = 3.4f; d[1] = 22.5f; y[1] = 3.9f; d[2] = 23f; y[2] = 2.9f;

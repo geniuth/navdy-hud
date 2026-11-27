@@ -75,8 +75,10 @@ public class DemoSource {
       p.put("path", path(curve));
 
       switch (scene) {
-        case 0:   // 정속 주행, 앞차가 서서히 가까워진다
-          p.put("lead", lead(60f - 25f * t, 0.05f, -4f, -0.1f));
+        case 0:   // 정속 주행, 앞차가 서서히 가까워진다. 앞차 종류가 승용차 -> 트럭 -> 오토바이 -> 자전거로 바뀐다
+          JSONObject l0 = lead(60f - 25f * t, 0.05f, -4f, -0.1f);
+          l0.put("k", new int[] {3, 2, 4, 5}[Math.min(3, (int) (t * 4f))]);
+          p.put("lead", l0);
           break;
         case 1:   // 앞차 급감속 -> 후미등 빨강
           p.put("lead", lead(35f - 12f * t, 0f, -22f, -2.4f));
