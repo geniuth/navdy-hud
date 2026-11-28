@@ -24,6 +24,10 @@ import org.json.JSONObject;
  * TMAP 신호 화살표, 휘는 도로와 그 위의 앞차, 깜빡이 + 사각지대 차선 색.
  * 화면 아래 글자가 지금 장면이 어느 쪽인지 알려 준다. 운전석에서 볼 때 모든
  * 단서가 그 글자와 같은 쪽을 가리켜야 한다(Projection.screenX 설명).
+ *
+ * 앞차 모양 확인은 --es demo_mode kinds. 승용차, 트럭, 오토바이, 자전거를
+ * 3초씩 보여 준다. 앞차 하나와 왼쪽 차로에 같은 종류 하나를 둬서 뒷모습과
+ * 옆모습을 함께 본다. 종류 번호는 송신 쪽(MEB_ACC_01.Lead_Type)과 같다.
  */
 public class DemoSource {
 
@@ -32,9 +36,15 @@ public class DemoSource {
   private static final int TICK_MS = 100;          // 콤마와 같은 10Hz
   private static final int SCENES = 10;
   private static final int TURN_SCENE_MS = 6000;
+  private static final int KIND_SCENE_MS = 3000;
+  private static final int[] KINDS = {3, 2, 4, 5};
+  private static final String[] KIND_NAMES = {"승용차(3)", "트럭(2)", "오토바이(4)", "자전거(5)"};
 
   /** 좌우 확인 장면만 돈다. */
   private final boolean turnOnly;
+  /** 앞차 종류 확인 장면만 돈다. */
+  private final boolean kindsOnly;
+  private int lastKindScene = -1;
   private int lastTurnScene = -1;
 
   private final HudView view;
@@ -43,12 +53,14 @@ public class DemoSource {
   private int tick;
 
   public DemoSource(HudView view) {
-    this(view, false);
+    this(view, null);
   }
 
-  public DemoSource(HudView view, boolean turnOnly) {
+  /** @param mode null 이면 전체 장면, "turn" 은 좌우 확인, "kinds" 는 앞차 종류 확인. */
+  public DemoSource(HudView view, String mode) {
     this.view = view;
-    this.turnOnly = turnOnly;
+    this.turnOnly = "turn".equals(mode);
+    this.kindsOnly = "kinds".equals(mode);
   }
 
   public void start() {
@@ -65,6 +77,17 @@ public class DemoSource {
   private final Runnable loop = new Runnable() {
     @Override public void run() {
       if (!running) {
+        return;
+      }
+      if (kindsOnly) {
+        int scene = (tick * TICK_MS / KIND_SCENE_MS) % KINDS.length;
+        if (scene != lastKindScene) {
+          lastKindScene = scene;
+          view.showHint("시험: 앞차 종류 " + KIND_NAMES[scene], KIND_SCENE_MS - 200);
+        }
+        view.update(buildKind(KINDS[scene]));
+        tick++;
+        handler.postDelayed(this, TICK_MS);
         return;
       }
       if (turnOnly) {
@@ -201,6 +224,33 @@ public class DemoSource {
       p.put("laneL", 10);
       p.put("laneR", 10);
       p.put("speed", 55);
+      p.put("limit", 60);
+      p.put("enabled", true);
+      p.put("set", 60);
+    } catch (Exception ignored) {
+      // JSONObject.put 은 값이 NaN 일 때만 던진다. 여기서는 나올 수 없다.
+    }
+    return p;
+  }
+
+  /** 앞차 종류 확인 장면. 곧은 길, 앞차 20m 와 왼쪽 차로 32m 에 같은 종류. */
+  private JSONObject buildKind(int kind) {
+    JSONObject p = new JSONObject();
+    try {
+      p.put("lanes", lanes(0.97, 0f));
+      p.put("edges", edges(0f));
+      p.put("path", path(0f));
+      JSONObject lead = lead(20f, 0f, -3f, 0f);
+      lead.put("k", kind);
+      p.put("lead", lead);
+      JSONArray others = new JSONArray();
+      JSONObject side = lead(32f, 3.6f, 0f, 0f);   // yRel 양수 = 왼쪽 차로
+      side.put("k", kind);
+      others.put(side);
+      p.put("others", others);
+      p.put("laneL", 10);
+      p.put("laneR", 10);
+      p.put("speed", 50);
       p.put("limit", 60);
       p.put("enabled", true);
       p.put("set", 60);
