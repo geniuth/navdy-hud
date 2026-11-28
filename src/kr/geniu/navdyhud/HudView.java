@@ -308,8 +308,12 @@ public class HudView extends View {
       return n;
     }
     detD[n] = d;
+    // 송신 쪽은 레이더 yRel 을 그대로 보낸다. yRel 은 양수가 왼쪽이고, 차선과
+    // 경로(모델 좌표)는 양수가 오른쪽이다. 부호를 뒤집어 차선과 같은 좌표로 맞춘다.
+    // 이걸 안 해서 차선과 차 중 한쪽이 늘 좌우 반대로 그려졌다.
+    float y = -(float) v.optDouble("y", 0);
     // 차선을 먼저 넣어 뒀으므로 이번 프레임의 차선으로 당긴다.
-    detY[n] = scene.snapY(d, (float) v.optDouble("y", 0));
+    detY[n] = scene.snapY(d, y);
     detV[n] = (float) v.optDouble("v", 0);
     detA[n] = (float) v.optDouble("a", 0);
     detK[n] = v.optInt("k", 0);
@@ -425,8 +429,8 @@ public class HudView extends View {
     // laneLines 는 왼쪽부터 0,1,2,3 이므로 슬롯 0,1 이 실제 왼쪽 차선이다
     // (기기 실측: index 0 의 y=-3.69, index 3 의 y=+3.93).
     //
-    // 화면상 어느 쪽에 그려지는지는 여기서 따지지 않는다. Projection.screenX
-    // 가 나브디 광학계에 맞춰 좌우를 뒤집으므로, 실제 좌우로만 판단하면 된다.
+    // 화면상 어느 쪽에 그려지는지는 여기서 따지지 않는다. 슬롯 번호(실제 좌우)로만
+    // 판단하고, 화면 배치는 Projection.screenX 가 맡는다.
     // 여기가 >= 2 로 돼 있어서 사각지대 경고가 늘 반대편에 칠해졌다.
     boolean leftSide = index <= 1;
     boolean bsd = p.optBoolean(leftSide ? "leftBsd" : "rightBsd", false);

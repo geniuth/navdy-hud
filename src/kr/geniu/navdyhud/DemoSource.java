@@ -18,6 +18,12 @@ import org.json.JSONObject;
  * 다르게 나온다.
  *
  * 실행:  adb shell am start -n kr.geniu.navdyhud/.HudActivity --ez demo true
+ *
+ * 좌우 확인용 장면만 돌리려면 --es demo_mode turn 을 붙인다. 좌회전과 우회전을
+ * 6초씩 번갈아 보여 준다. 한 장면 안에서 방향 단서를 여러 개 같은 쪽으로 낸다:
+ * TMAP 신호 화살표, 휘는 도로와 그 위의 앞차, 깜빡이 + 사각지대 차선 색.
+ * 화면 아래 글자가 지금 장면이 어느 쪽인지 알려 준다. 운전석에서 볼 때 모든
+ * 단서가 그 글자와 같은 쪽을 가리켜야 한다(Projection.screenX 설명).
  */
 public class DemoSource {
 
@@ -25,6 +31,11 @@ public class DemoSource {
   private static final int SCENE_MS = 5000;
   private static final int TICK_MS = 100;          // 콤마와 같은 10Hz
   private static final int SCENES = 10;
+  private static final int TURN_SCENE_MS = 6000;
+
+  /** 좌우 확인 장면만 돈다. */
+  private final boolean turnOnly;
+  private int lastTurnScene = -1;
 
   private final HudView view;
   private final Handler handler = new Handler(Looper.getMainLooper());
@@ -32,7 +43,12 @@ public class DemoSource {
   private int tick;
 
   public DemoSource(HudView view) {
+    this(view, false);
+  }
+
+  public DemoSource(HudView view, boolean turnOnly) {
     this.view = view;
+    this.turnOnly = turnOnly;
   }
 
   public void start() {
@@ -49,6 +65,19 @@ public class DemoSource {
   private final Runnable loop = new Runnable() {
     @Override public void run() {
       if (!running) {
+        return;
+      }
+      if (turnOnly) {
+        int scene = (tick * TICK_MS / TURN_SCENE_MS) % 2;
+        float t = (tick * TICK_MS % TURN_SCENE_MS) / (float) TURN_SCENE_MS;
+        if (scene != lastTurnScene) {
+          lastTurnScene = scene;
+          view.showHint(scene == 0 ? "시험: 좌회전 (모두 왼쪽이어야 함)"
+              : "시험: 우회전 (모두 오른쪽이어야 함)", TURN_SCENE_MS - 200);
+        }
+        view.update(buildTurn(scene == 0, t));
+        tick++;
+        handler.postDelayed(this, TICK_MS);
         return;
       }
       int scene = (tick * TICK_MS / SCENE_MS) % SCENES;
@@ -130,6 +159,51 @@ public class DemoSource {
       p.put("set", 70);
       // 목적지까지 32분. 도착 예정시각과 남은 시간이 왼쪽 아래에 뜬다.
       p.put("goTime", 32 * 60);
+    } catch (Exception ignored) {
+      // JSONObject.put 은 값이 NaN 일 때만 던진다. 여기서는 나올 수 없다.
+    }
+    return p;
+  }
+
+  /**
+   * 좌우 확인 장면. left 면 모든 단서가 왼쪽이다.
+   *
+   * 도로와 차의 좌우는 콤마 데이터 규약(y 음수가 왼쪽, Projection 설명)으로
+   * 만든다. 실제 콤마 패킷과 같은 규약이어야 이 시험이 실차를 대변한다.
+   */
+  private JSONObject buildTurn(boolean left, float t) {
+    JSONObject p = new JSONObject();
+    try {
+      float side = left ? -1f : 1f;
+      float curve = side * 2.5f;
+      p.put("lanes", lanes(0.97, curve));
+      p.put("edges", edges(curve));
+      p.put("path", path(curve));
+
+      // 휘는 차선 가운데에 앞차, 그 장면 쪽 옆 차로에 한 대 더. 차는 도로를 따라
+      // 꺾여야 한다. 차량 y 는 콤마처럼 레이더 yRel 규약(양수가 왼쪽)으로 넣는다.
+      float d = 28f;
+      p.put("lead", lead(d, -(curve * d * d * 0.002f), -2f, 0f));
+      float d2 = 45f;
+      JSONArray others = new JSONArray();
+      others.put(lead(d2, -(curve * d2 * d2 * 0.002f + side * 3.6f), 0f, 0f));
+      p.put("others", others);
+
+      p.put(left ? "leftBlinker" : "rightBlinker", true);
+      p.put(left ? "leftBsd" : "rightBsd", true);
+
+      JSONObject sig = new JSONObject();
+      sig.put("l", left ? "left" : "right");
+      sig.put("s", 12 - (int) (t * 6f));
+      sig.put("d", Math.round(150 - 80 * t));
+      p.put("tmapSignal", sig);
+
+      p.put("laneL", 10);
+      p.put("laneR", 10);
+      p.put("speed", 55);
+      p.put("limit", 60);
+      p.put("enabled", true);
+      p.put("set", 60);
     } catch (Exception ignored) {
       // JSONObject.put 은 값이 NaN 일 때만 던진다. 여기서는 나올 수 없다.
     }

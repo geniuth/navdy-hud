@@ -65,12 +65,13 @@ public class HudActivity extends Activity implements CommaLink.Listener {
     setContentView(view);
 
     // adb shell am start -n kr.geniu.navdyhud/.HudActivity --ez demo true
+    // 좌우 확인 장면만: 위에 --es demo_mode turn 을 더한다.
     //
     // 데모일 때는 콤마 링크를 아예 띄우지 않는다. 둘 다 돌면 실제 패킷이
     // 합성 데이터를 덮어써서 원하는 상태를 볼 수 없다.
     boolean wantDemo = getIntent() != null && getIntent().getBooleanExtra("demo", false);
     if (wantDemo) {
-      demo = new DemoSource(view);
+      demo = new DemoSource(view, "turn".equals(getIntent().getStringExtra("demo_mode")));
       demo.start();
     } else {
       link = new CommaLink(this);
