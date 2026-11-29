@@ -17,7 +17,7 @@ import android.graphics.Shader;
  *
  *   상자(Box)   위아래 폭과 길이가 다른 육면체. 차체, 캐빈, 짐칸, 사람 몸통.
  *               보이는 면만 그리고(면 법선과 시선으로 판단), 면 위에 무늬(Decal)를
- *               얹는다. 뒷유리, 램프, 짐칸 문 틈.
+ *               얹는다. 램프, 번호판 자리, 짐칸 문 틈. 창문은 그리지 않는다.
  *   막대(Rod)   자전거 프레임, 팔, 다리, 핸들.
  *   공(Ball)    헬멧. 사람이 탄 물체는 이 둥근 머리가 가장 먼저 읽힌다.
  *   바퀴        뒤에서는 접지면(Tread)이, 옆에서는 원판(Disc)이 보인다.
@@ -27,8 +27,7 @@ import android.graphics.Shader;
  *
  * 색은 HudView 의 원칙을 따른다. 물체는 회색 하나로 두고 명암으로만 모양을 낸다.
  * 램프는 평소에 차체보다 어두운 회색이고, 급감속할 때만 위험색으로 켜진다.
- * 검은색은 투사되지 않으므로 유리와 타이어처럼 어두운 부분은 "뚫린 곳"으로 보인다.
- * 그 효과를 일부러 쓴다(뒷유리가 비쳐 보여야 승용차로 읽힌다).
+ * 검은색은 투사되지 않으므로 타이어처럼 어두운 부분은 "뚫린 곳"으로 보인다.
  *
  * 좌표: 모델은 뒤범퍼 바닥 중앙이 원점, x 앞, y 오른쪽(+), z 위, 단위 m.
  */
@@ -48,7 +47,7 @@ final class VehicleArt {
   private static final float T_BODY = 1.00f;
   private static final float T_RIDER = 0.92f;
   private static final float T_HELMET = 1.00f;
-  private static final float T_GLASS = 0.40f;
+  private static final float T_SEAM = 0.40f;
   private static final float T_LAMP = 0.66f;
   private static final float T_TRIM = 0.58f;
   private static final float T_TIRE = 0.26f;
@@ -207,8 +206,8 @@ final class VehicleArt {
 
   /**
    * 승용차: 중형 SUV. 길이 4.6, 폭 1.86, 높이 1.62m.
-   * 뒤에서 읽히는 것은 세 가지다. 어두운 뒷유리(C 필러가 양옆을 막는다), 양 끝의
-   * 램프와 그 사이를 잇는 띠, 차체 아래로 나온 두 바퀴.
+   * 뒤에서 읽히는 것은 차체 위에 좁게 얹힌 캐빈, 양 끝의 램프와 그 사이를 잇는 띠,
+   * 번호판 자리, 차체 아래로 나온 두 바퀴다. 창문은 그리지 않는다.
    */
   static final Model CAR = car();
 
@@ -222,21 +221,12 @@ final class VehicleArt {
             new Decal(REAR, 0.25f, 0.75f, 0.70f, 0.77f, T_LAMP, true),
             // 번호판 자리
             new Decal(REAR, 0.38f, 0.62f, 0.28f, 0.48f, T_TRIM, false),
-            // 옆 유리 아래 몰딩 대신 문 아래 띠
+            // 문 아래 띠
             new Decal(LEFT, 0.18f, 0.84f, 0.08f, 0.20f, T_TRIM, false),
             new Decal(RIGHT, 0.18f, 0.84f, 0.08f, 0.20f, T_TRIM, false));
     body.blob = false;
-    Box cabin = new Box(0.42f, 3.45f, 0.84f, 0.92f, 0.86f, 2.95f, 0.68f, 1.62f, 0f, T_BODY, 0.12f)
-        .decals(
-            new Decal(REAR, 0.14f, 0.86f, 0.18f, 0.86f, T_GLASS, false),
-            new Decal(FRONT, 0.10f, 0.90f, 0.12f, 0.88f, T_GLASS, false),
-            // 옆 유리: 앞문, 뒷문, 쪽창
-            new Decal(LEFT, 0.10f, 0.36f, 0.16f, 0.84f, T_GLASS, false),
-            new Decal(LEFT, 0.40f, 0.66f, 0.16f, 0.84f, T_GLASS, false),
-            new Decal(LEFT, 0.70f, 0.90f, 0.16f, 0.84f, T_GLASS, false),
-            new Decal(RIGHT, 0.10f, 0.36f, 0.16f, 0.84f, T_GLASS, false),
-            new Decal(RIGHT, 0.40f, 0.66f, 0.16f, 0.84f, T_GLASS, false),
-            new Decal(RIGHT, 0.70f, 0.90f, 0.16f, 0.84f, T_GLASS, false));
+    // 창문은 그리지 않는다. 캐빈은 차체와 같은 면으로 둔다.
+    Box cabin = new Box(0.42f, 3.45f, 0.84f, 0.92f, 0.86f, 2.95f, 0.68f, 1.62f, 0f, T_BODY, 0.12f);
     cabin.blob = false;
     float r = 0.36f, tw = 0.13f, ty = hw - tw - 0.05f;
     return new Model(4.6f, hw,
@@ -251,7 +241,7 @@ final class VehicleArt {
   /**
    * 트럭/버스: 높은 짐칸 + 앞쪽 낮은 운전석. 길이 8.5, 폭 2.5, 높이 3.3m.
    * 뒤에서는 짐칸 문이 보인다. 가운데 틈과 잠금 막대 두 줄, 아래 모서리 램프,
-   * 범퍼 바(언더런 가드), 복륜. 옆에서는 짐칸보다 낮은 운전석과 창이 보인다.
+   * 범퍼 바(언더런 가드), 복륜. 옆에서는 짐칸보다 낮은 운전석이 보인다.
    * 순정 ACC 가 버스를 따로 구분하지 않아 버스도 이 모양이다.
    */
   static final Model TRUCK = truck();
@@ -260,7 +250,7 @@ final class VehicleArt {
     float hw = 1.25f;
     Box cargo = new Box(0.25f, 6.30f, hw, 0.80f, 0.25f, 6.30f, hw, 3.30f, 0f, T_BODY, 0.10f)
         .decals(
-            new Decal(REAR, 0.493f, 0.507f, 0.04f, 0.97f, T_GLASS, false),
+            new Decal(REAR, 0.493f, 0.507f, 0.04f, 0.97f, T_SEAM, false),
             new Decal(REAR, 0.245f, 0.265f, 0.06f, 0.95f, T_TRIM, false),
             new Decal(REAR, 0.735f, 0.755f, 0.06f, 0.95f, T_TRIM, false),
             new Decal(REAR, 0.03f, 0.97f, 0.955f, 0.985f, T_TRIM, false),
@@ -273,11 +263,7 @@ final class VehicleArt {
             new Decal(REAR, 0.78f, 0.98f, 0.12f, 0.88f, T_LAMP, true),
             new Decal(REAR, 0.40f, 0.60f, 0.20f, 0.80f, T_TRIM, false));
     bar.blob = false;
-    Box cab = new Box(6.45f, 8.50f, 1.20f, 0.70f, 6.55f, 8.05f, 1.12f, 2.80f, 0f, T_BODY, 0.18f)
-        .decals(
-            new Decal(FRONT, 0.06f, 0.94f, 0.55f, 0.92f, T_GLASS, false),
-            new Decal(LEFT, 0.50f, 0.93f, 0.55f, 0.90f, T_GLASS, false),
-            new Decal(RIGHT, 0.50f, 0.93f, 0.55f, 0.90f, T_GLASS, false));
+    Box cab = new Box(6.45f, 8.50f, 1.20f, 0.70f, 6.55f, 8.05f, 1.12f, 2.80f, 0f, T_BODY, 0.18f);
     float r = 0.50f, tw = 0.30f, ty = hw - tw - 0.02f, fw = 0.16f, fy = hw - fw - 0.08f;
     return new Model(8.5f, hw,
         tread(7.35f, -fy, fw, r, T_TIRE), tread(7.35f, fy, fw, r, T_TIRE),
