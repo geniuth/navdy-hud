@@ -182,6 +182,23 @@ adb shell settings put secure install_non_market_apps 1
 | 9 | 인게이지 해제 | 경로 띠가 흰 외곽선만 |
 | 10 | 커브 감속 + 좌회전 안내 | 주황색 한 줄 |
 
+### 차량 아이콘 미리보기 (PC)
+
+앞차 모양(`VehicleArt.java`)은 기기 없이 PC 에서 찍어 볼 수 있다.
+`tools/preview/android/graphics` 의 Java2D 스텁이 안드로이드 Canvas 대신
+그리고, 투영은 앱의 `Projection` 을 그대로 쓴다.
+
+```powershell
+javac -encoding UTF-8 -d build\preview tools\preview\android\graphics\*.java `
+      tools\preview\kr\geniu\navdyhud\*.java src\kr\geniu\navdyhud\Projection.java `
+      src\kr\geniu\navdyhud\VehicleArt.java
+java -cp build\preview kr.geniu.navdyhud.Preview build\preview-out
+```
+
+종류별 전후 비교(`kind*.png`), 거리별 실제 크기(`ladder_*.png`), 도로 장면
+(`road_*.png`, `curve_*.png`)이 나온다. `OldArt.java` 는 재설계 전 모양이다.
+최종 확인은 `--es demo_mode kinds` 로 실기기에서 한다.
+
 ## 순정 대시 모드 (ID.4 프로필)
 
 나브디 순정 대시 화면의 항목은 `/maps/nmirror_obd.js`(nMirror) 가 정한다.

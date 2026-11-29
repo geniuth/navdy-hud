@@ -74,6 +74,11 @@ public class Projection {
     camH = meters;
   }
 
+  /** 가상 카메라 높이(m). 입체 물체의 어느 면이 보이는지 판단할 때 쓴다. */
+  public float cameraHeight() {
+    return camH;
+  }
+
   public float horizon() {
     return horizon;
   }
