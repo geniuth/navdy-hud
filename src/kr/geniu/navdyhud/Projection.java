@@ -82,6 +82,16 @@ public class Projection {
     return cx;
   }
 
+  /** 초점거리(px). 3D 차량 모델을 도로와 같은 투영으로 그릴 때 쓴다. */
+  public float focal() {
+    return focal;
+  }
+
+  /** 가상 카메라 높이(m). */
+  public float cameraHeight() {
+    return camH;
+  }
+
   public boolean visible(float x) {
     return x >= MIN_X;
   }
